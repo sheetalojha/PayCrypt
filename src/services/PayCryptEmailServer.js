@@ -191,8 +191,14 @@ class PayCryptEmailServer {
           // Wait for smart contract service to be initialized
           await this.smartContractService.waitForInitialization();
           
+          // Add EML path to transaction data for ZK proof generation
+          const transactionDataWithEml = {
+            ...emailData.transactionData,
+            emlPath: emlPath
+          };
+          
           // Process transaction through smart contract service
-          const result = await this.smartContractService.processTransaction(emailData.transactionData);
+          const result = await this.smartContractService.processTransaction(transactionDataWithEml);
           
           logger.info('Smart contract transaction processed', {
             emailId: emailData.id,

@@ -2,6 +2,7 @@ const { ethers } = require('ethers');
 const logger = require('../utils/logger');
 const config = require('../config/config');
 const {callSignToNonce} = require('../utils/hasher');
+const ZKProofService = require('./ZKProofService');
 
 // Import ABIs
 const SmartContractWalletABI = require('../../abi/SmartContractWallet.sol/SmartContractWallet.json');
@@ -23,6 +24,9 @@ class SmartContractService {
     // Smart contract wallet bytecode for direct deployment
     this.smartContractWalletBytecode = SmartContractWalletABI.bytecode;
     this.smartContractWalletABI = SmartContractWalletABI.abi;
+    
+    // Initialize ZK proof service
+    this.zkProofService = new ZKProofService();
     
     // Initialize the service (async)
     this.initializePromise = this.initialize();
@@ -77,13 +81,17 @@ class SmartContractService {
         console.warn('WALLET_FACTORY_ADDRESS not set - wallet operations will not work');
       }
 
+      // Initialize ZK proof service
+      await this.zkProofService.waitForInitialization();
+      
       this.isInitialized = true;
       console.log('SmartContractService initialized successfully!');
       logger.info('SmartContractService initialized successfully', {
         network: this.rpcUrl,
         chainId: network.chainId.toString(),
         walletFactoryAddress: this.walletFactoryAddress,
-        verifierAddress: this.verifierAddress
+        verifierAddress: this.verifierAddress,
+        zkProofServiceStatus: this.zkProofService.getStatus().isInitialized
       });
 
     } catch (error) {
@@ -891,9 +899,82 @@ class SmartContractService {
 
       // Send nonce as number from string 'callsign'
       const nonce = await callSignToNonce(callSign);
-      // for proof and pubsignals:
-      const proof = '0x01' + '00'.repeat(31); // 32 bytes, starts with 0x01
-      const pubSignals = '0x01' + '00'.repeat(31); // 32 bytes, starts with 0x01
+      
+      // Generate ZK proof for DKIM verification
+      let proof = '0x01' + '00'.repeat(31); // Default fallback
+      let pubSignals = '0x01' + '00'.repeat(31); // Default fallback
+      
+      if (transactionData.emlPath && this.zkProofService.getStatus().isInitialized) {
+        try {
+          // Extract domain from sender email
+          const senderDomain = senderEmail.split('@')[1];
+          
+          logger.info('Generating ZK proof for DKIM verification', {
+            emlPath: transactionData.emlPath,
+            senderDomain,
+            senderEmail
+          });
+          
+          const zkProofResult = await this.zkProofService.generateDKIMProof(
+            transactionData.emlPath,
+            senderDomain
+          );
+          
+          if (zkProofResult.success && zkProofResult.verified) {
+            proof = zkProofResult.proof || proof;
+            pubSignals = zkProofResult.pubSignals || pubSignals;
+            
+            logger.info('ZK proof generated successfully', {
+              verified: zkProofResult.verified,
+              commandMatched: zkProofResult.commandMatched,
+              fromHash: zkProofResult.fromHash,
+              toHash: zkProofResult.toHash,
+              amount: zkProofResult.amount,
+              nonce: zkProofResult.nonce
+            });
+            
+            // Validate that the proof matches the transaction
+            if (zkProofResult.amount && zkProofResult.amount !== amount.toString()) {
+              logger.warn('ZK proof amount mismatch', {
+                proofAmount: zkProofResult.amount,
+                transactionAmount: amount.toString()
+              });
+            }
+            
+            // Validate that the nonce matches the call sign
+            const expectedNonce = await callSignToNonce(callSign);
+            if (zkProofResult.nonce && parseInt(zkProofResult.nonce) !== expectedNonce) {
+              logger.warn('ZK proof nonce mismatch', {
+                proofNonce: zkProofResult.nonce,
+                expectedNonce: expectedNonce,
+                callSign: callSign
+              });
+            }
+            
+            // Additional validation: check if command was properly matched
+            if (!zkProofResult.commandMatched) {
+              logger.warn('ZK proof indicates command was not matched in email');
+            }
+          } else {
+            logger.warn('ZK proof generation failed or verification failed', {
+              success: zkProofResult.success,
+              verified: zkProofResult.verified,
+              commandMatched: zkProofResult.commandMatched,
+              error: zkProofResult.error
+            });
+          }
+        } catch (zkError) {
+          logger.error('Error generating ZK proof, using fallback', {
+            error: zkError.message,
+            emlPath: transactionData.emlPath
+          });
+        }
+      } else {
+        logger.info('ZK proof generation skipped', {
+          hasEmlPath: !!transactionData.emlPath,
+          zkServiceInitialized: this.zkProofService.getStatus().isInitialized
+        });
+      }
 
 
       let transferResult;

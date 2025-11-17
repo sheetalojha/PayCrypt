@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap();
 
         let mut stdin = SP1Stdin::new();
-        stdin.write::<String>(&from_domain.to_string());
+        // New circuit expects: raw_email, public_key_type, public_key_vec
         stdin.write_vec(raw_email.as_bytes().to_vec());
         stdin.write::<String>(&public_key.get_type());
         stdin.write_vec(public_key.to_vec());
@@ -72,23 +72,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         println!("Proof generated successfully.");
 
-        let domain_hash= proof.public_values.read::<u8>();
-        println!("from_domain_hash: {:?}", domain_hash);
+        // Read outputs from new circuit: from_hash (32 bytes), to_hash (32 bytes), z_val (u128), nonce_val (u128), matched (bool)
+        let from_hash_bytes = proof.public_values.read::<[u8; 32]>();
+        println!("from_hash: {:?}", hex::encode(from_hash_bytes));
 
-        let public_key_hash= proof.public_values.read::<u8>();
-        println!("public_key_hash: {:?}", public_key_hash);
+        let to_hash_bytes = proof.public_values.read::<[u8; 32]>();
+        println!("to_hash: {:?}", hex::encode(to_hash_bytes));
 
-        let result= proof.public_values.read::<bool>();
-        println!("result: {:?}", result);
+        let z_val = proof.public_values.read::<u128>();
+        println!("amount: {}", z_val);
 
-        let receiver= proof.public_values.read::<String>();
-        println!("receiver: {:?}", receiver);
+        let nonce_val = proof.public_values.read::<u128>();
+        println!("nonce: {}", nonce_val);
 
-        let amount= proof.public_values.read::<String>();
-        println!("amount: {:?}", amount);
-
-        let sender= proof.public_values.read::<String>();
-        println!("sender: {:?}", sender);
+        let matched = proof.public_values.read::<bool>();
+        println!("command_matched: {}", matched);
         
 
         client.verify(&proof, &vk).expect("verification failed");
